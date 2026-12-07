@@ -150,10 +150,40 @@ export function getHealth() {
   return request<HealthResponse>('/health', { cache: 'no-store' })
 }
 
-export function createGenerationJob(input: GenerationInput, signal?: AbortSignal) {
+const MAX_SIDE = 1280
+const SKIP_BELOW_BYTES = 900 * 1024
+
+// Downscale big phone photos so the request stays under Vercel's ~4.5 MB body limit.
+async function shrinkImage(file: File): Promise<File> {
+  if (file.size <= SKIP_BELOW_BYTES) return file
+  try {
+    const bitmap = await createImageBitmap(file)
+    const scale = Math.min(1, MAX_SIDE / Math.max(bitmap.width, bitmap.height))
+    const w = Math.round(bitmap.width * scale)
+    const h = Math.round(bitmap.height * scale)
+    const canvas = document.createElement('canvas')
+    canvas.width = w
+    canvas.height = h
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return file
+    ctx.fillStyle = '#ffffff'
+    ctx.fillRect(0, 0, w, h)
+    ctx.drawImage(bitmap, 0, 0, w, h)
+    bitmap.close()
+    const blob = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob(resolve, 'image/jpeg', 0.88),
+    )
+    if (!blob || blob.size >= file.size) return file
+    return new File([blob], file.name.replace(/\.\w+$/, '') + '.jpg', { type: 'image/jpeg' })
+  } catch {
+    return file
+  }
+}
+
+export async function createGenerationJob(input: GenerationInput, signal?: AbortSignal) {
   const form = new FormData()
   const images = input.images ?? []
-  for (const item of images) form.append('images', item.file)
+  for (const item of images) form.append('images', await shrinkImage(item.file))
   if (images.length) form.append('views', images.map((item) => item.view).join(','))
   if (input.prompt?.trim()) form.append('prompt', input.prompt.trim())
   form.append('quality', input.quality ?? 'balanced')
